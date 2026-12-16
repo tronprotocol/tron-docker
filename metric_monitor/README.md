@@ -79,7 +79,8 @@ The TRON node metrics can be viewed through the Grafana dashboard or directly at
 
 - Blockchain status
 - Node system status
-- Block and transaction status
+- Block status
+- Transaction status
 - Network peer status
 - API information
 - Database information
@@ -93,6 +94,13 @@ The TRON node metrics can be viewed through the Grafana dashboard or directly at
 - `tron:sr_set_change_total`: Counts witnesses added to or removed from the active SR set at a maintenance boundary. The `action` label is `add` or `remove`, and the `witness` label is the witness's Base58Check address.
 
 ### Node system status
+
+Node identity and role:
+- `tron:node_info`: Running java-tron version (`version`) and genesis block ID (`genesis_block_id`).
+- `tron:is_witness`: Witness mode at startup (`1` with `-w` or `--witness`, `0` otherwise).
+- `tron:node_role`: Backup role, independent of witness mode. `0` = `INIT` (before or during an election), `1` = `MASTER` (primary or standalone node), `2` = `SLAVER` (standby node).
+- `tron:witness_address`: One entry per local witness account loaded at startup in witness mode (`-w` or `--witness`). The `address` label contains the account's Base58Check address. The metric value is always `1`. If no witness accounts are loaded, the node omits this metric.
+
 Metric of specific container:
 - `process_cpu_load`: Process CPU load
 - `process_cpu_seconds_total`
@@ -131,11 +139,6 @@ Used to check the block processing latency from the Manager, which is invoked by
 - `tron:block_push_latency_seconds_count`: Count of events
 - `tron:block_push_latency_seconds_sum`: Total sum of all observed values
 
-Used to monitor the distribution of transaction counts in blocks pushed to the node, grouped by the block producer's Base58Check address in the `miner` label:
-- `tron:block_transaction_count_bucket`: Cumulative number of observed block pushes whose transaction count is less than or equal to the `le` value
-- `tron:block_transaction_count_count`: Number of observed block pushes
-- `tron:block_transaction_count_sum`: Total number of transactions across the observed block pushes
-
 When handling the above block push logic, TRON's processing logic needs to acquire a synchronization lock. The `lock_acquire_latency_seconds_x` metric is used to indicate the latency.
 - `tron:lock_acquire_latency_seconds_bucket`: Cumulative counters
 - `tron:lock_acquire_latency_seconds_count`: Count of events
@@ -147,22 +150,35 @@ Used to check the block latency received from peers and not from sync requests:
 - `tron:block_fetch_latency_seconds_sum`: Total sum of all observed values
 - `tron:block_receive_delay_seconds_bucket/count/sum`
 
-Verify the latency of all transactions' signatures when processing a block:
-- `tron:verify_sign_latency_seconds_bucket`: Cumulative counters for
+Requests for blocks advertised by peers:
+- `tron:block_fetch_armed_total`: Number of times the node starts tracking a pending request for a block at the next height. Sending a follow-up request does not increment this counter.
+- `tron:block_fetch_secondary_total`: Number of follow-up requests sent to another peer for the same block.
+- `tron:block_already_known_total`: Number of times the node receives a block it already has in response to a pending request. This metric provides a lower bound on duplicate responses.
+
+Transaction signature verification latency during block processing:
+- `tron:verify_sign_latency_seconds_bucket`: Cumulative counters
 - `tron:verify_sign_latency_seconds_count`: Count of events
 - `tron:verify_sign_latency_seconds_sum`: Total sum of all observed values
 
-Histogram of transaction count per block, with buckets `[0, 20, 50, 80, 100, 120, 140, 160, 180, 200, 230, 260, 300, 500, 2000]` (densified around 0–300 for percentile interpolation in the typical per-SR TPS range). Empty blocks can be queried via the `le="0.0"` bucket; the distribution buckets enable transaction volume analysis (P95/P99, large-block ratio, etc.):
-- `tron:block_transaction_count_bucket`: Cumulative counters per bucket. Label: `miner` (SR address).
-- `tron:block_transaction_count_count`: Count of observed blocks
-- `tron:block_transaction_count_sum`: Total sum of all observed transaction counts
+The `tron:block_transaction_count` histogram records the transaction count of each block that advances the chain head, whether received from peers or produced locally. Rejected, duplicate, and stale blocks are excluded.
 
-Check the usage from dashboard panel (enter edit mode), or by searching in [grafana_dashboard_tron_server.json](grafana_dashboard/grafana_dashboard_tron_server.json).
+During a fork switch, only the block that triggers the switch is sampled. The other blocks applied from the new branch are not sampled, and previously recorded samples from the abandoned branch remain in the histogram. As a result, this metric may not reflect exact per-SR or main-chain transaction totals.
+
+The `miner` label contains the block producer's Base58Check address.
+
+- `tron:block_transaction_count_bucket`: Cumulative number of sampled blocks whose transaction count is at or below the upper bound (`le`)
+- `tron:block_transaction_count_count`: Total number of sampled blocks
+- `tron:block_transaction_count_sum`: Total number of transactions in the sampled blocks
+
+The finite bucket upper bounds are `[0, 20, 50, 80, 100, 120, 140, 160, 180, 200, 230, 260, 300, 500, 2000, 5000, 10000]`. Use the `le="0.0"` bucket to count empty blocks and the full distribution to estimate percentiles such as P95 and P99.
+
+Check the usage from dashboard panel (enter edit mode), or by searching in [java-tron-server.json](grafana_dashboard/java-tron-server.json).
 ![image](../images/metric_block_latency.png)
 
 ### Transaction status
 - `tron:manager_queue_size`: The Manager Queue Size for pending/popped/queued/repush transaction types.
 - `tron:tx_cache`: TRON tx cache put action event.
+- `tron:tx_reject_total`: Number of rejections caused by transaction signatures shorter than 65 bytes or longer than 68 bytes. Each rejected API broadcast or P2P batch counts once. The `source` label is `api` or `p2p`, and the `reason` label is `invalid_signature_length`.
 
 Average transaction processing time:
 - `tron:process_transaction_latency_seconds_bucket`: Cumulative counters
@@ -195,6 +211,9 @@ TCP/UDP network data traffic statistics:
 
 
 ### API information
+
+gRPC request validation:
+- `tron:grpc_admission_reject_total`: Number of gRPC requests rejected by the protobuf admission check. The `method` label gives the full gRPC method name, and `reason` is `MALFORMED`, `OVER_BUDGET`, `TOO_DEEP`, or `TOO_LARGE`.
 
 Http request data traffic statistics:
 - `tron:http_bytes_bucket`: Cumulative counters
